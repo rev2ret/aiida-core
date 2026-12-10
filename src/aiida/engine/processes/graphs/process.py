@@ -232,7 +232,7 @@ class GraphProcess(Process):
             msg = f'unsupported step `{start.step.name}`.'
             raise GraphTypeCheckError(msg)
         metadata = {**inputs.get('metadata', {}), 'call_link_label': start.call_link_label}
-        if issubclass(process_class, TaskProcess):
+        if issubclass(process_class, TaskProcess) and not start.step.parallel:
             self._execute_in_process(start, process_class, inputs, metadata)
             return
         node = self.submit(process_class, **{**inputs, 'metadata': metadata})

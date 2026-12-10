@@ -22,8 +22,9 @@ import inspect
 import textwrap
 import typing as t
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
-from itertools import count
+from itertools import count, pairwise
 from types import UnionType
 
 from aiida.common.exceptions import (
@@ -126,7 +127,7 @@ from aiida.engine.processes.graphs.tasks import (
 from aiida.engine.processes.ports import _node_type
 from aiida.engine.processes.workchains.workchain import WorkChain
 
-__all__ = ('Forward', 'GraphHandle', 'graph', 'task')
+__all__ = ('Forward', 'GraphHandle', 'dataflow', 'graph', 'task')
 
 P = t.ParamSpec('P')
 R = t.TypeVar('R')
@@ -434,14 +435,26 @@ class _LoweringState:
     _expression_labels: Iterator[int] = field(default_factory=lambda: count(1))
     used_call_labels: set[str] = field(default_factory=set)
     call_label_counts: dict[str, int] = field(default_factory=dict)
+    dataflow_ends: dict[int, int] = field(default_factory=dict)
+    dataflow_depth: int = 0
     order: _EvaluationOrder | None = None
     locals: Mapping[str, _Operand] = field(default_factory=dict)
     deferred: ast.expr | None = None
     enclosing: _LoweringState | None = None
 
     def child(self) -> _LoweringState:
-        """Start a nested region in the same compilation."""
-        return _LoweringState(self.definition, stack=self.stack, lowered_graphs=self.lowered_graphs, enclosing=self)
+        """Start a nested region in the same compilation.
+
+        The region inherits the enclosing `dataflow()` blocks: `dataflow()` is lexical within one
+        graph body, and the same `GraphProcess` schedules its regions.
+        """
+        return _LoweringState(
+            self.definition,
+            stack=self.stack,
+            lowered_graphs=self.lowered_graphs,
+            enclosing=self,
+            dataflow_depth=self.dataflow_depth,
+        )
 
     def allocate_step(self) -> StepId:
         """Return the next ID for this graph body, including across copied lowering contexts."""
@@ -750,6 +763,84 @@ def _declare_graph_inputs(state: _LoweringState, function: ast.FunctionDef) -> P
     return boundary
 
 
+def dataflow() -> AbstractContextManager[None]:
+    """Declare call sites that may run concurrently inside a graph body.
+
+    Value dependencies and expression evaluation order still apply. Call sites
+    before and after the block wait for the entire adjacent stage.
+
+    The block is lexical within one graph body: branch arms and loop bodies
+    inside it, at any nesting depth, belong to the block. Loop iterations stay
+    sequential through their carried state. The body of a called `@graph`
+    declares its own `dataflow()` blocks.
+
+    :raises GraphLanguageError: if called outside a compiled graph body.
+    """
+    msg = '`dataflow` is a graph declaration; use `with dataflow():` inside a `@graph` body.'
+    raise GraphLanguageError(msg)
+
+
+def _scoped_statements(state: _LoweringState, statements: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Flatten declaration blocks while recording their call-site spans."""
+    for statement in statements:
+        if not isinstance(statement, ast.With):
+            yield statement
+            continue
+        item = statement.items[0]
+        call = item.context_expr
+        target = None
+        if isinstance(call, ast.Call):
+            if isinstance(call.func, ast.Name) and not state.has_name(call.func.id):
+                target = state.definition.function.__globals__.get(call.func.id)
+            elif isinstance(call.func, ast.Attribute) and (dotted := _split_dotted(call.func)) is not None:
+                base, parts = dotted
+                target = _resolve_dotted(state, call.func, base=base, parts=parts, label='.'.join([base, *parts]))
+        if (
+            len(statement.items) != 1
+            or item.optional_vars is not None
+            or not isinstance(call, ast.Call)
+            or call.args
+            or call.keywords
+            or target is not dataflow
+        ):
+            msg = 'only `with dataflow():` is supported here; for other context managers, move it into a task'
+            _reject(state, node=statement, reason=msg)
+        if any(isinstance(node, ast.Return) for node in ast.walk(statement)):
+            _reject(state, node=statement, reason='a `dataflow` block cannot return; move the return outside it')
+        start = len(state.steps)
+        state.dataflow_depth += 1
+        try:
+            yield from _scoped_statements(state, statement.body)
+        finally:
+            state.dataflow_depth -= 1
+        if len(state.steps) > start:
+            state.dataflow_ends[start] = len(state.steps)
+
+
+def _ordered_dependencies(state: _LoweringState) -> tuple[Dependency | OrderDependency, ...]:
+    """Order adjacent stages, retaining only existing dependencies inside dataflow blocks."""
+    if state.dataflow_depth > 0:
+        # A region nested in a `dataflow()` block forms one stage, like the block itself.
+        return tuple(state.dependencies)
+    stages: list[list[StepId]] = []
+    start = 0
+    while start < len(state.steps):
+        end = state.dataflow_ends.get(start, start + 1)
+        stages.append([step.id for step in state.steps[start:end]])
+        start = end
+    connected = {(edge.source, edge.target) for edge in state.dependencies}
+    return (
+        *state.dependencies,
+        *(
+            OrderDependency(source=source, target=target)
+            for prior, following in pairwise(stages)
+            for source in prior
+            for target in following
+            if (source, target) not in connected
+        ),
+    )
+
+
 def _lower_function(state: _LoweringState) -> GraphIR:
     """Lower one registered graph definition to a static template."""
     function = _parse_function(state.definition)
@@ -770,7 +861,7 @@ def _lower_function(state: _LoweringState) -> GraphIR:
             + 'end the graph with a return declaring its outputs'
         )
         raise GraphLanguageError(msg)
-    for statement in statements[:-1]:
+    for statement in _scoped_statements(state, statements[:-1]):
         if isinstance(statement, ast.If):
             _lower_branch(state, statement=statement)
         elif isinstance(statement, ast.While):
@@ -812,7 +903,7 @@ def _lower_function(state: _LoweringState) -> GraphIR:
     outputs, output_typehints = _lower_outputs(state, result=result)
     return GraphIR(
         steps=tuple(state.steps),
-        dependencies=tuple(state.dependencies),
+        dependencies=_ordered_dependencies(state),
         outputs=outputs,
         identifier=state.key,
         output_typehints=output_typehints,
@@ -1248,7 +1339,7 @@ def _body_state_names(body: list[ast.stmt]) -> set[str]:
             assigned.update(elt.id for elt in node.targets[0].elts if isinstance(elt, ast.Name) and elt.id != '_')
         elif isinstance(node, ast.If):
             assigned.update(_body_state_names([*node.body, *node.orelse]))
-        elif isinstance(node, ast.While):
+        elif isinstance(node, (ast.While, ast.With)):
             assigned.update(_body_state_names(node.body))
     return assigned
 
@@ -1313,7 +1404,7 @@ def _lower_loop_body(
     for name, source in header.items():
         # Feedback replaces this input each iteration; imports of the initial wire must use a separate port.
         child.bind(name, child.capture(name, source))
-    for node in body:
+    for node in _scoped_statements(child, body):
         if isinstance(node, ast.If):
             _lower_branch(child, statement=node)
             continue
@@ -1360,7 +1451,7 @@ def _lower_region_body(state: _LoweringState, outputs: dict[str, _Reference]) ->
     endpoints: dict[str, OutputTree] = {name: _endpoint_tree(value) for name, value in outputs.items()}
     return GraphIR(
         steps=tuple(state.steps),
-        dependencies=tuple(state.dependencies),
+        dependencies=_ordered_dependencies(state),
         outputs=endpoints,
         input_declaration=PortNamespaceDeclaration(fields=tuple(state.input_declarations.items())),
     )
@@ -1679,7 +1770,14 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
         )
         _reject(state, node=source, reason=msg)
     if isinstance(target, TaskIR):
-        call = TaskCall(id=step_id, name=label, inputs=given, spec=_solved_spec(target, values), catch=caller.catch)
+        call = TaskCall(
+            id=step_id,
+            name=label,
+            inputs=given,
+            spec=_solved_spec(target, values),
+            catch=caller.catch,
+            parallel=state.dataflow_depth > 0,
+        )
         state.steps.append(call)
         return _Reference(step_id, port=call.result_port, contract=call.result_declaration)
     state.steps.append(GraphCall(id=step_id, name=label, inputs=given, body=target))
