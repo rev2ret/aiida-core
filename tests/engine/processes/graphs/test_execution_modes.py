@@ -108,17 +108,17 @@ def _nested_modes(mode: str) -> list[t.Any]:
         ),
         pytest.param(
             'arm-outside-dataflow',
-            {'branch_1__add': 'in-process', 'branch_1__add_2': 'in-process'},
+            {'branch_1__if__add': 'in-process', 'branch_1__if__add_2': 'in-process'},
             id='arm-outside-dataflow',
         ),
         pytest.param(
             'arm-inside-dataflow',
-            {'branch_1__add': mode, 'branch_1__add_2': mode, 'add': mode, 'add_2': 'in-process'},
+            {'branch_1__if__add': mode, 'branch_1__if__add_2': mode, 'add': mode, 'add_2': 'in-process'},
             id='arm-inside-dataflow',
         ),
         pytest.param(
             'block-in-arm',
-            {'branch_1__add': mode, 'branch_1__add_2': mode, 'branch_1__add_3': 'in-process'},
+            {'branch_1__if__add': mode, 'branch_1__if__add_2': mode, 'branch_1__if__add_3': 'in-process'},
             id='block-in-arm',
         ),
     ]

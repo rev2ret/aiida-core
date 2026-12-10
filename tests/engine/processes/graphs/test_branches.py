@@ -63,70 +63,70 @@ def test_branch_output_types_join_across_arms() -> None:
             branches.two_statement_arms,
             {'value': 2, 'refine': True},
             {'result': 13},
-            ['branch_1__add', 'branch_1__add_2'],
+            ['branch_1__if__add', 'branch_1__if__add_2'],
             id='two-statements-taken',
         ),
         pytest.param(
             branches.two_statement_arms,
             {'value': 2, 'refine': False},
             {'result': 4},
-            ['branch_1__add'],
+            ['branch_1__else__add'],
             id='two-statements-otherwise',
         ),
         pytest.param(
             branches.three_statement_arms,
             {'value': 2, 'flag': True},
             {'first': 3, 'third': 5},
-            ['branch_1__add', 'branch_1__add_2', 'branch_1__add_3'],
+            ['branch_1__if__add', 'branch_1__if__add_2', 'branch_1__if__add_3'],
             id='three-statements-taken',
         ),
         pytest.param(
             branches.three_statement_arms,
             {'value': 2, 'flag': False},
             {'first': 12, 'third': 32},
-            ['branch_1__add', 'branch_1__add_2', 'branch_1__add_3'],
+            ['branch_1__else__add', 'branch_1__else__add_2', 'branch_1__else__add_3'],
             id='three-statements-otherwise',
         ),
         pytest.param(
             branches.partial_prior_binding,
             {'value': 2, 'flag': True},
             {'total': 13, 'count': 3},
-            ['add', 'add_2', 'branch_3__add', 'branch_3__add_2'],
+            ['add', 'add_2', 'branch_1__if__add', 'branch_1__if__add_2'],
             id='prior-binding-rebound',
         ),
         pytest.param(
             branches.partial_prior_binding,
             {'value': 2, 'flag': False},
             {'total': 3, 'count': 4},
-            ['add', 'add_2', 'branch_3__add'],
+            ['add', 'add_2', 'branch_1__else__add'],
             id='prior-binding-kept',
         ),
         pytest.param(
             branches.unpack_in_arm,
             {'value': 2, 'flag': True},
             {'result': 11},
-            ['branch_1__arithmetic_pair', 'branch_1__add'],
+            ['branch_1__if__arithmetic_pair', 'branch_1__if__add'],
             id='unpack',
         ),
         pytest.param(
             branches.elif_chain,
             {'value': 2, 'low': True, 'high': True},
             {'result': 4},
-            ['branch_1__add', 'branch_1__add_2'],
+            ['branch_1__if__add', 'branch_1__if__add_2'],
             id='elif-chain-if',
         ),
         pytest.param(
             branches.elif_chain,
             {'value': 2, 'low': False, 'high': True},
             {'result': 22},
-            ['branch_1__branch_1__add', 'branch_1__branch_1__add_2'],
+            ['branch_1__else__branch_1__if__add', 'branch_1__else__branch_1__if__add_2'],
             id='elif-chain-elif',
         ),
         pytest.param(
             branches.elif_chain,
             {'value': 2, 'low': False, 'high': False},
             {'result': 102},
-            ['branch_1__branch_1__add'],
+            ['branch_1__else__branch_1__else__add'],
             id='elif-chain-else',
         ),
         pytest.param(
@@ -135,10 +135,10 @@ def test_branch_output_types_join_across_arms() -> None:
             {'result': 10},
             [
                 'add',
-                'branch_2__branch_3__add',
-                'branch_2__is_positive',
+                'branch_1__if__branch_1__if__add',
+                'branch_1__if__loop_2_initial__is_positive',
                 *(
-                    f'branch_2__loop_2_iteration_{index}__{name}'
+                    f'branch_1__if__loop_2_iteration_{index}__{name}'
                     for index in range(3)
                     for name in ('decrement', 'is_positive')
                 ),
@@ -149,7 +149,7 @@ def test_branch_output_types_join_across_arms() -> None:
             branches.nested_in_arm,
             {'value': 2, 'flag': False, 'flip': True},
             {'result': 103},
-            ['add', 'branch_2__add'],
+            ['add', 'branch_1__else__add'],
             id='nested-otherwise',
         ),
         pytest.param(
@@ -158,10 +158,10 @@ def test_branch_output_types_join_across_arms() -> None:
             {'result': 0},
             [
                 'add',
-                'branch_3__is_positive',
+                'branch_1__if__loop_2_initial__is_positive',
                 'decrement',
                 *(
-                    f'branch_3__loop_2_iteration_{index}__{name}'
+                    f'branch_1__if__loop_2_iteration_{index}__{name}'
                     for index in range(3)
                     for name in ('decrement', 'decrement_2', 'is_positive')
                 ),

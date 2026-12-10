@@ -170,8 +170,8 @@ def test_resume_mid_arm_does_not_repeat_task() -> None:
         restored.execute()
         assert restored.outputs['result'].value == 13
         links = restored.node.base.links.get_outgoing(link_type=LinkType.CALL)
-        assert sorted(links.all_link_labels()) == ['branch_1__add', 'branch_1__add_2']
-        resumed = restored.node.base.links.get_outgoing(link_label_filter='branch_1__add').one().node
+        assert sorted(links.all_link_labels()) == ['branch_1__if__add', 'branch_1__if__add_2']
+        resumed = restored.node.base.links.get_outgoing(link_label_filter='branch_1__if__add').one().node
         assert [pk for key, pk in state['done'] if key == first] == [resumed.pk]
     finally:
         if restored is not None:
