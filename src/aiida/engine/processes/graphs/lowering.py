@@ -82,6 +82,7 @@ from aiida.engine.processes.graphs.ir import (
     GraphCall,
     GraphIR,
     GraphStep,
+    HelperCall,
     LoopControl,
     OrderDependency,
     OutputTree,
@@ -311,6 +312,7 @@ class _CallTarget:
     callee: TaskIR | GraphIR
     alias: tuple[str, ast.Call] | None = None
     catch: bool = False
+    helper: bool = False
     fixed_inputs: tuple[tuple[str, _FixedInput], ...] = ()
 
 
@@ -569,12 +571,14 @@ def task(  # type: ignore[overload-overlap]
 
 
 @t.overload
-def task(function: Callable[P, R]) -> FunctionTaskHandle[P, R]: ...
+def task(function: Callable[P, R], *, helper: bool = False) -> FunctionTaskHandle[P, R]: ...
 
 
 @t.overload
 def task(
     function: None = None,
+    *,
+    helper: bool = False,
 ) -> Callable[
     [Callable[P, R] | type[CalcJob] | type[WorkChain]],
     FunctionTaskHandle[P, R] | CalcJobTaskHandle | WorkChainTaskHandle,
@@ -587,6 +591,7 @@ def task(
     inputs: PortDeclarationMapping | None = None,
     outputs: PortDeclarationMapping | None = None,
     errors: type[ExitCodeEnum] | UnionType | None = None,
+    helper: bool = False,
 ) -> t.Any:
     """Register an importable task with static ports and fixed graph inputs.
 
@@ -600,14 +605,30 @@ def task(
     :param outputs: names and node types of the dynamic outputs of a process class.
     :param errors: an `ExitCodeEnum` subclass, or a union of them, mapping the exit
         statuses a `CalcJob` or `WorkChain` task may finish with onto declared failures.
+    :param helper: mark a task function as a helper. A graph calls a helper as a plain Python
+        function within its own step, without a process, a node, or a checkpoint, and holds its
+        plain result in the run state. A helper must be pure and deterministic, because a graph
+        that resumes from an earlier checkpoint calls it again.
     :return: a callable, launchable task handle.
+    :raises GraphValidationError: if `helper` is not a boolean.
+    :raises GraphTypeCheckError: if `helper` is set for a process class, or for a function that returns
+        no single plain value.
     """
+    if not isinstance(t.cast(object, helper), bool):
+        msg = f'`helper` must be a boolean, not {helper!r}.'
+        raise GraphValidationError(msg)
 
     def decorate(target: Callable[..., t.Any] | type[CalcJob] | type[WorkChain]) -> t.Any:
         """Validate the importable task reference and construct its process wrapper."""
         if not inspect.isclass(target):
             _function_identifier(target)
-        return _build_task(target, inputs=inputs, outputs=outputs, errors=errors)
+        elif helper:
+            msg = (
+                f'`helper=True` applies to task functions; `{target.__name__}` is a process class, '
+                'which always runs as a process; drop `helper=True`.'
+            )
+            raise GraphTypeCheckError(msg)
+        return _build_task(target, inputs=inputs, outputs=outputs, errors=errors, helper=helper)
 
     if function is not None:
         return decorate(function)
@@ -1550,7 +1571,9 @@ def _bind_callable(state: _LoweringState, expression: ast.expr) -> _CallTarget:
             handle.function, identifier=handle.identifier, stack=state.stack, lowered_graphs=state.lowered_graphs
         )
         return _CallTarget(name=name, callee=callee)
-    if isinstance(handle, (FunctionTaskHandle, CalcJobTaskHandle, WorkChainTaskHandle)):
+    if isinstance(handle, FunctionTaskHandle):
+        return _CallTarget(name=name, callee=handle._task_spec, helper=handle.helper)
+    if isinstance(handle, (CalcJobTaskHandle, WorkChainTaskHandle)):
         return _CallTarget(name=name, callee=handle._task_spec)
     if handle is None and label in vars(builtins):
         msg = (
@@ -1769,6 +1792,13 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
             + f'task {name!r} is missing required inputs: {missing}; pass them as call arguments'
         )
         _reject(state, node=source, reason=msg)
+    if caller.helper:
+        assert isinstance(target, TaskIR)
+        helper = HelperCall(id=step_id, name=label, inputs=given, spec=target)
+        state.steps.append(helper)
+        result_type = helper.output_type.select('result')
+        assert isinstance(result_type, LeafType)
+        return _Reference(step_id, port='result', contract=result_type)
     if isinstance(target, TaskIR):
         call = TaskCall(
             id=step_id,

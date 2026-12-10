@@ -26,7 +26,7 @@ from aiida.engine.processes.exit_code import ExitCode, ExitCodeEnum
 from aiida.engine.processes.functions import FunctionProcessBase, P, ProcessFunctionType, process_function
 from aiida.engine.processes.generic.ports import UNSPECIFIED, Port
 from aiida.engine.processes.graphs.inputs import TaskProcessSpec
-from aiida.engine.processes.graphs.ir import TaskIR, TypevarPositions
+from aiida.engine.processes.graphs.ir import TaskIR, TypevarPositions, helper_result_type
 from aiida.engine.processes.graphs.port_declarations import (
     LeafPortDeclaration,
     PortNamespaceDeclaration,
@@ -220,6 +220,26 @@ class TaskProcess(FunctionProcessBase):
             spec.bind_output(declaration_for_annotation(return_annotation, include_defaults=False), name=name)
         spec.outputs.dynamic = False
 
+    @classmethod
+    def call_function(cls, inputs: Mapping[str, t.Any]) -> t.Any:
+        """Call the wrapped function with the given inputs, without creating a process or a node.
+
+        The input ports fill defaults, validate the inputs, and convert stored nodes to the runtime
+        values that the function declares, as at the launch of a task process.
+
+        :param inputs: the inputs of the function, keyed by parameter name.
+        :return: the value that the function returns.
+        :raises GraphValidationError: if the inputs violate the input ports of the function.
+        """
+        ports = cls.spec().inputs
+        runtime = ports.prepare(ports.pre_process(dict(inputs))).runtime
+        assert isinstance(runtime, Mapping)
+        if (error := ports.validate(runtime)) is not None:
+            msg = f'`{cls._func.__name__}` received invalid inputs: {error}'
+            raise GraphValidationError(msg)
+        args, kwargs = cls._arguments_from(runtime)
+        return cls._func(*args, **kwargs)
+
     @override
     def _prepare_result(self, result: t.Any) -> t.Any:
         annotation = t.get_type_hints(self._func, include_extras=True).get('return')
@@ -371,7 +391,9 @@ class FunctionTaskHandle(t.Generic[P, R]):
         typevar_inputs: TypevarPositions | None = None,
         typevar_output: t.Any | None = None,
         exit_codes: Mapping[str, ExitCode] | None = None,
+        helper: bool = False,
     ) -> None:
+        self.helper: bool = helper
         self._function: ProcessFunctionType[P, R, TaskNode] = function
         self._task_spec: TaskIR = TaskIR.from_process(
             function,
@@ -379,6 +401,8 @@ class FunctionTaskHandle(t.Generic[P, R]):
             typevar_output=typevar_output,
             exit_codes=exit_codes,
         )
+        if helper:
+            helper_result_type(self._task_spec)
         # Copy name and docstring, not the function state: the handle owns its task spec.
         functools.update_wrapper(self, function, updated=())
 
@@ -617,6 +641,7 @@ def _build_task(
     inputs: PortDeclarationMapping | None = None,
     outputs: PortDeclarationMapping | None = None,
     errors: type[ExitCodeEnum] | UnionType | None = None,
+    helper: bool = False,
 ) -> CalcJobTaskHandle | WorkChainTaskHandle | FunctionTaskHandle[P, R]:
     """Construct a task handle with static outputs and fixed graph inputs."""
     _check_task_contract(function, declares_ports=bool(inputs or outputs), outputs=outputs, errors=errors)
@@ -640,4 +665,5 @@ def _build_task(
         typevar_inputs=typevar_inputs,
         typevar_output=typevar_output,
         exit_codes=exit_codes,
+        helper=helper,
     )

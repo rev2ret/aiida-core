@@ -27,6 +27,7 @@ from aiida.engine.processes.graphs.ir import (
     ExprStep,
     GraphIR,
     GraphStep,
+    HelperCall,
     LoopControl,
     OutputTree,
     ProcessCall,
@@ -43,6 +44,7 @@ from aiida.engine.processes.graphs.port_declarations import (
     PortNamespaceDeclaration,
     value_type_at,
 )
+from aiida.engine.processes.graphs.tasks import TaskProcess
 from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR, _runtime_value
 from aiida.orm import EnumData, Node, from_aiida_type, load_node, to_aiida_type
 from aiida.orm.nodes.data.bool import Bool
@@ -574,6 +576,8 @@ class GraphRun:
             self._begin_loop(graph_step, inputs)
         elif isinstance(graph_step, ExprStep):
             self._evaluate_expression(graph_step, inputs)
+        elif isinstance(graph_step, HelperCall):
+            self._call_helper(graph_step, inputs)
         else:
             assert isinstance(graph_step, ProcessCall)
             key = (*self.scope, (step_id, 0))
@@ -583,13 +587,26 @@ class GraphRun:
 
     def _evaluate_expression(self, step: ExprStep, inputs: dict[str, t.Any]) -> None:
         """Evaluate an expression without dispatching a process or storing an output node."""
+        self._pass_result(step, evaluate_expression(step.expression, inputs), f'expression step `{step.name}`')
+
+    def _call_helper(self, step: HelperCall, inputs: dict[str, t.Any]) -> None:
+        """Call a helper function without dispatching a process or storing an output node.
+
+        The task ports of the function prepare its inputs, as for a function task.
+        """
+        process_class = step.spec.process_class
+        assert issubclass(process_class, TaskProcess)
+        self._pass_result(step, process_class.call_function(inputs), f'helper `{step.name}`')
+
+    def _pass_result(self, step: ExprStep | HelperCall, result: object, label: str) -> None:
+        """Hold the plain result of a step evaluated without a process, as its declared runtime type."""
         result_type = step.output_type.select('result')
         assert isinstance(result_type, LeafType)
         types = result_type.types
-        value = _runtime_value(types, evaluate_expression(step.expression, inputs))
+        value = _runtime_value(types, result)
         if types is not None and not isinstance(value, types):
             expected = ', '.join(kind.__name__ for kind in types)
-            msg = f'expression step `{step.name}` expected {expected}, got {type(value).__name__}.'
+            msg = f'{label} expected {expected}, got {type(value).__name__}.'
             raise GraphRuntimeError(msg)
         self.passed[step.id] = {'result': value}
 

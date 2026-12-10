@@ -8,8 +8,9 @@
 ###########################################################################
 """Execution mode of each graph call site, per launcher and position relative to `dataflow()`.
 
-Relative to the graph that calls it, a call site runs in one of three modes:
+Relative to the graph that calls it, a call site runs in one of four modes:
 
+* `graph-step`: `GraphRun` calls a helper as a plain function within the calling graph's step, without a process.
 * `in-process`: `GraphProcess._execute_in_process` runs it to completion inside the calling graph's `_do_step`.
 * `same-loop`: `Runner.submit` schedules it as a separate asyncio task on the calling graph's event loop.
 * `broker`: `Runner.submit` checkpoints it and sends it through the broker to a daemon worker.
@@ -20,6 +21,7 @@ relative to `dataflow()`:
 
 | Call site        | `run()` outside | `run()` inside | `submit()` outside | `submit()` inside |
 | ---------------- | --------------- | -------------- | ------------------ | ----------------- |
+| helper           | graph-step      | graph-step     | graph-step         | graph-step        |
 | `@task` function | in-process      | same-loop      | in-process         | broker            |
 | `@graph`         | same-loop       | same-loop      | broker             | broker            |
 | `CalcJob`        | same-loop       | same-loop      | broker             | broker            |
@@ -29,7 +31,8 @@ Each parametrization pins one cell; trailing function tasks outside `dataflow()`
 `@task` outside cell again. Call sites in branch arms and loop bodies inside `dataflow()`, at any
 nesting depth, are inside; call sites in the body of a called `@graph` are outside unless that body
 opens its own `dataflow()`. The graph's `ran task` report marks an in-process call site, and a
-spy on `Runner.submit` records the path each dispatched step took.
+spy on `Runner.submit` records the path each dispatched step took. The stored graph declaration
+marks a helper call site, which leaves neither a report nor a node.
 
 Each runner polls for terminated processes far less often than a test runs, so every scenario
 also pins that the finish notification of a called process resumes the waiting graph: a state
@@ -48,6 +51,7 @@ from aiida.common.links import LinkType
 from aiida.common.loaders import get_object_loader
 from aiida.engine.launch import run_get_node
 from aiida.engine.processes.events import get_or_create_event_loop
+from aiida.engine.processes.graphs.ir import GraphIR, HelperCall
 from aiida.engine.processes.graphs.process import GraphProcess
 from aiida.engine.processes.launcher import ProcessLauncher
 from aiida.engine.processes.persistence import CheckpointContext
@@ -55,10 +59,12 @@ from aiida.engine.runners import Runner
 from aiida.manage.manager import Manager
 from aiida.orm import Code, GraphNode, Int, Log, ProcessNode
 from aiida.workflows.arithmetic.multiply_add import MultiplyAddWorkChain
-from tests.engine.processes.graphs.programs import calcjobs, dataflow, workchains
+from tests.engine.processes.graphs.programs import calcjobs, dataflow, helpers, workchains
 
 # Graph program of each scenario, as launch inputs built from an `ArithmeticAddCalculation` code, and its result.
 _SCENARIOS: dict[str, tuple[Callable[[Code], dict[str, t.Any]], int]] = {
+    'helper-outside-dataflow': (lambda _: helpers.sequential_helpers.get_launch_inputs(value=3), 9),
+    'helper-inside-dataflow': (lambda _: helpers.parallel_helpers.get_launch_inputs(value=3), 10),
     'task-outside-dataflow': (lambda _: dataflow.sequential_tasks.get_launch_inputs(value=3), 9),
     'task-inside-dataflow': (lambda _: dataflow.parallel_tasks.get_launch_inputs(value=3), 9),
     'graph-outside-dataflow': (lambda _: dataflow.sequential.get_launch_inputs(value=3), 12),
@@ -102,6 +108,14 @@ def _nested_modes(mode: str) -> list[t.Any]:
 
 _INTERPRETER_MODES = [
     pytest.param(
+        'helper-outside-dataflow', {'double': 'graph-step', 'add': 'in-process'}, id='helper-outside-dataflow'
+    ),
+    pytest.param(
+        'helper-inside-dataflow',
+        {'double': 'graph-step', 'add': 'same-loop', 'add_2': 'in-process'},
+        id='helper-inside-dataflow',
+    ),
+    pytest.param(
         'task-outside-dataflow',
         {'add': 'in-process', 'add_2': 'in-process', 'add_3': 'in-process'},
         id='task-outside-dataflow',
@@ -137,6 +151,14 @@ _INTERPRETER_MODES = [
 ]
 
 _DAEMON_MODES = [
+    pytest.param(
+        'helper-outside-dataflow', {'double': 'graph-step', 'add': 'in-process'}, id='helper-outside-dataflow'
+    ),
+    pytest.param(
+        'helper-inside-dataflow',
+        {'double': 'graph-step', 'add': 'broker', 'add_2': 'in-process'},
+        id='helper-inside-dataflow',
+    ),
     pytest.param(
         'task-outside-dataflow',
         {'add': 'in-process', 'add_2': 'in-process', 'add_3': 'in-process'},
@@ -191,10 +213,15 @@ def _call_site_launches(node: ProcessNode) -> dict[str, tuple[str, int]]:
 
 
 def _call_site_modes(node: ProcessNode, routes: dict[int, list[str]]) -> dict[str, str]:
-    """Return the mode of each call site of a finished graph: `in-process`, or the route its dispatch took."""
+    """Return the mode of each call site of a finished graph: `graph-step`, `in-process`, or its dispatch route."""
+    body = GraphIR.from_dict(node.inputs.graph.get_dict())
+    helper_modes = {step.name: 'graph-step' for step in body.steps if isinstance(step, HelperCall)}
     return {
-        call_site: launch if launch == 'in-process' else ' + '.join(routes.get(pk, ['unrecorded']))
-        for call_site, (launch, pk) in _call_site_launches(node).items()
+        **helper_modes,
+        **{
+            call_site: launch if launch == 'in-process' else ' + '.join(routes.get(pk, ['unrecorded']))
+            for call_site, (launch, pk) in _call_site_launches(node).items()
+        },
     }
 
 
@@ -443,5 +470,7 @@ def test_submit_call_site_modes(submit_and_await, add_code: Code, scenario: str,
     assert node.outputs.result.value == result
     launches = {call_site: launch for call_site, (launch, _) in _call_site_launches(node).items()}
     assert launches == {
-        call_site: 'in-process' if mode == 'in-process' else 'dispatched' for call_site, mode in modes.items()
+        call_site: 'in-process' if mode == 'in-process' else 'dispatched'
+        for call_site, mode in modes.items()
+        if mode != 'graph-step'
     }
