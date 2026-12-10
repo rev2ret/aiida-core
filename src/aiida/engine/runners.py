@@ -89,6 +89,7 @@ class Runner:
         self._persister = persister
         self._plugin_version_provider = PluginVersionProvider()
         self._process_tasks: set[asyncio.Task[t.Any]] = set()
+        self._process_finish_callbacks: dict[int, list[Callable[[], t.Any]]] = {}
 
         if communicator is not None:
             self._communicator = wrap_communicator(communicator, self._loop)
@@ -211,6 +212,7 @@ class Runner:
             task = self.loop.create_task(process_inited.step_until_terminated())
             self._process_tasks.add(task)
             task.add_done_callback(self._process_tasks.discard)
+            task.add_done_callback(functools.partial(self._notify_process_finish, process_inited))
 
         return process_inited.node
 
@@ -356,7 +358,19 @@ class Runner:
         if self.communicator:
             LOGGER.info('adding subscriber for broadcasts of %d', pk)
             self.communicator.add_broadcast_subscriber(broadcast_filter, subscriber_identifier)
+        elif not self._broker_submit and not node.is_terminated:
+            # Local runners have no broadcast to learn about the terminal state of a scheduled
+            # process; the process notifies the registered callbacks as soon as it finishes.
+            self._process_finish_callbacks.setdefault(pk, []).append(functools.partial(inline_callback, event))
         self._poll_process(node, functools.partial(inline_callback, event))
+
+    def _notify_process_finish(self, process: Process, _task: asyncio.Task[t.Any]) -> None:
+        """Call the finish callbacks of a locally scheduled process once it reaches a terminal state."""
+        node = process.node
+        if node.pk is None or not node.is_terminated:
+            return
+        for callback in self._process_finish_callbacks.pop(node.pk, ()):
+            self._loop.call_soon(callback)
 
     def get_process_future(self, pk: int) -> futures.ProcessFuture:
         """Return a future for a process.

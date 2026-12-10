@@ -59,8 +59,9 @@ def the_hans_klok_comeback(loop):
 
 
 @pytest.mark.requires_broker
-def test_call_on_process_finish(runner):
-    """Test call on calculation finish."""
+def test_call_on_process_finish(runner, monkeypatch):
+    """The state broadcast of a finished process notifies finish callbacks without the polling fallback."""
+    monkeypatch.setattr(runner, '_poll_interval', 3600)
     loop = runner.loop
     proc = Proc(runner=runner, inputs={'a': Str('input')})
     future = Future()
@@ -79,6 +80,31 @@ def test_call_on_process_finish(runner):
     # Run the calculation
     runner.loop.create_task(proc.step_until_terminated())
     loop.call_later(5, the_hans_klok_comeback, runner.loop)
+    loop.run_forever()
+
+    assert not future.exception()
+    assert future.result()
+
+
+def test_call_on_process_finish_local(runner, monkeypatch):
+    """A locally scheduled process notifies finish callbacks without waiting for the polling fallback."""
+    monkeypatch.setattr(runner, '_communicator', None)
+    monkeypatch.setattr(runner, '_poll_interval', 3600)
+    loop = runner.loop
+    future = loop.create_future()
+    event = threading.Event()
+
+    def calc_done():
+        if event.is_set():
+            future.set_exception(AssertionError('the callback was called twice, which should never happen'))
+
+        future.set_result(True)
+        event.set()
+        loop.stop()
+
+    node = runner.submit(Proc, {'a': Str('input')})
+    runner.call_on_process_finish(node.pk, calc_done)
+    loop.call_later(5, loop.stop)
     loop.run_forever()
 
     assert not future.exception()
