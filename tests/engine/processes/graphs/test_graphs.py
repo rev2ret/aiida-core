@@ -783,7 +783,7 @@ def test_loop_body_calls_launch_from_graph(aiida_code_installed) -> None:
     assert {label: type(child).__name__ for label, child in calls.items()} == {
         'add': 'TaskNode',
         'add_calc': 'CalcJobNode',
-        'is_positive': 'TaskNode',
+        'loop_4_initial__is_positive': 'TaskNode',
         **{f'loop_4_iteration_{index}__{name}': kind for index in range(2) for name, kind in body.items()},
     }
     assert all(child.is_finished_ok for child in calls.values())
@@ -977,6 +977,37 @@ def test_loop_iteration_tasks_are_called_by_graph() -> None:
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(
+    ('value', 'labels'),
+    [
+        pytest.param(0, ['loop_2_initial__is_positive'], id='zero-iterations'),
+        pytest.param(
+            2,
+            [
+                'loop_2_initial__is_positive',
+                'loop_2_iteration_0__decrement',
+                'loop_2_iteration_0__is_positive',
+                'loop_2_iteration_1__decrement',
+                'loop_2_iteration_1__is_positive',
+            ],
+            id='two-iterations',
+        ),
+    ],
+)
+def test_direct_loop_condition_names_initial_check(value: int, labels: list[str]) -> None:
+    outputs, node = run_get_node(loops.countdown_call, value=value)
+    assert outputs['result'].value == 0
+    assert set(_calls(node)) == set(labels)
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_explicit_loop_condition_alias_is_unchanged() -> None:
+    outputs, node = run_get_node(loops.countdown_call_with_alias, value=0)
+    assert outputs['result'].value == 0
+    assert set(_calls(node)) == {'start_check'}
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
 def test_nested_body_addresses_compose() -> None:
     """A loop inside a branch inside a loop labels its tasks with every enclosing body address."""
     outputs, node = run_get_node(loops.loop_in_branch_in_loop, value=2)
@@ -984,9 +1015,9 @@ def test_nested_body_addresses_compose() -> None:
     assert outputs['result'].value == -1
     inner = 'loop_2_iteration_0__branch_1__if__loop_2'
     assert {label: child.outputs.result.value for label, child in _calls(node).items()} == {
-        'is_positive': True,
+        'loop_2_initial__is_positive': True,
         'loop_2_iteration_0__is_positive': True,
-        'loop_2_iteration_0__branch_1__if__is_positive': True,
+        'loop_2_iteration_0__branch_1__if__loop_2_initial__is_positive': True,
         f'{inner}_iteration_0__decrement': 1,
         f'{inner}_iteration_0__is_positive': True,
         f'{inner}_iteration_1__decrement': 0,

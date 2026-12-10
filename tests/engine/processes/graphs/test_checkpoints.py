@@ -12,8 +12,9 @@ import pytest
 
 from aiida.common.links import LinkType
 from aiida.common.processes import ProcessState
+from aiida.engine import GraphHandle
 from aiida.engine.persistence import AiidaCheckpointPersister
-from aiida.engine.processes.graphs.ir import BranchControl, LoopControl
+from aiida.engine.processes.graphs.ir import BranchControl, GraphIR, LoopControl
 from aiida.engine.processes.graphs.process import GraphProcess
 from aiida.engine.processes.graphs.run import GraphRun, InstanceKey
 from aiida.engine.processes.states import Continue
@@ -176,3 +177,21 @@ def test_resume_mid_arm_does_not_repeat_task() -> None:
         if restored is not None:
             restored.close()
         process.close()
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(
+    ('declaration', 'label'),
+    [
+        pytest.param(loops.countdown_call, 'loop_2_initial__is_positive', id='implicit'),
+        pytest.param(loops.countdown_call_with_alias, 'start_check', id='explicit'),
+    ],
+)
+def test_initial_predicate_label_roundtrips(declaration: GraphHandle, label: str) -> None:
+    template = GraphIR.from_dict(declaration.build().to_dict())
+    state = GraphRun(template, given={'value': Int(2)})
+    assert [start.call_link_label for start in state.step().starts] == [label]
+    saved = state.to_dict()
+    restored = GraphRun.from_dict(template, state.given, saved)
+    assert restored.to_dict() == saved
+    assert restored.call_link_label(template.steps[0].id) == label

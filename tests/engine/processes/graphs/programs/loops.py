@@ -60,6 +60,14 @@ def countdown_call(value: int) -> int:
 
 
 @graph
+def countdown_call_with_alias(value: int) -> int:
+    """An explicitly named initial predicate keeps its chosen call-link label."""
+    while is_positive.bind('start_check')(value=value):
+        value = decrement(value=value)
+    return value
+
+
+@graph
 def nested_branch_in_loop(value: int) -> int:
     """Branch inside a loop; arms rebind loop state like assignments do."""
     total = add(x=value, y=1)

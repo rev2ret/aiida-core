@@ -97,7 +97,7 @@ def _task_calls(body: GraphIR, prefix: str = '') -> dict[str, bool]:
         pytest.param(
             programs.loop_in_branch_in_block,
             {
-                'branch_1.if.is_positive': True,
+                'branch_1.if.loop_2_initial__is_positive': True,
                 'branch_1.if.loop_2.add': True,
                 'branch_1.if.loop_2.is_positive': True,
                 'branch_1.else.add': True,

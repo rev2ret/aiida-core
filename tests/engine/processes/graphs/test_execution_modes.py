@@ -103,7 +103,7 @@ def _nested_modes(mode: str) -> list[t.Any]:
         pytest.param('loop-inside-dataflow', {**loop, 'add': mode, 'add_2': 'in-process'}, id='loop-inside-dataflow'),
         pytest.param(
             'loop-in-branch-inside-dataflow',
-            {'branch_1__if__is_positive': mode, **nested_loop, 'add': mode, 'add_2': 'in-process'},
+            {'branch_1__if__loop_2_initial__is_positive': mode, **nested_loop, 'add': mode, 'add_2': 'in-process'},
             id='loop-in-branch-inside-dataflow',
         ),
         pytest.param(
