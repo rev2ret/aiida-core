@@ -1322,7 +1322,13 @@ class GraphIR:
         if isinstance(step, (ExprStep, LoopControl)) and (
             not types or not all(issubclass(kind, Data) or kind is type(None) for kind in types)
         ):
-            msg = f'graph output `{path}` cannot return a plain Python value; return a stored node from a task.'
+            if isinstance(step, ExprStep):
+                msg = (
+                    f'graph output `{path}` is computed by an expression, which has no stored node; '
+                    'pass it to a task to store it.'
+                )
+            else:
+                msg = f'graph output `{path}` cannot return a plain Python value; return a stored node from a task.'
             raise GraphTypeCheckError(msg)
         present = isinstance(origin, LeafType) or origin.required
         required = present and (step is not None if types is None else type(None) not in types)

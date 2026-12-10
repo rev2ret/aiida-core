@@ -273,7 +273,11 @@ def test_evaluation_checks_finite_results() -> None:
 
 def test_lowering_cannot_return_plain_evaluation() -> None:
     """A computed Python value is not a provenance node the graph can return."""
-    with pytest.raises(GraphTypeCheckError, match='cannot return a plain Python value'):
+    with pytest.raises(
+        GraphTypeCheckError,
+        match=r'graph output `result` is computed by an expression, which has no stored node; '
+        r'pass it to a task to store it',
+    ):
         expressions.plain_output.build()
 
 
@@ -392,7 +396,7 @@ def test_expression_edge_checks_native_types() -> None:
 @pytest.mark.parametrize('value', [5, b'abc'])
 def test_plain_expression_cannot_be_graph_output(value: int | bytes) -> None:
     """A graph can return an existing node but cannot create one from an expression result."""
-    with pytest.raises(GraphTypeCheckError, match='cannot return a plain Python value'):
+    with pytest.raises(GraphTypeCheckError, match=r'graph output `result` is computed by an expression'):
         GraphIR(
             steps=(ExprStep(id=_PRODUCER_ID, name='five', expression=Literal(value=value)),),
             outputs={'result': Endpoint(step=_PRODUCER_ID, port='result')},
