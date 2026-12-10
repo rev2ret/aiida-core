@@ -435,6 +435,7 @@ class _LoweringState:
     _capture_ids: Iterator[int] = field(default_factory=lambda: count(1))
     _step_ids: Iterator[int] = field(default_factory=count)
     _expression_labels: Iterator[int] = field(default_factory=lambda: count(1))
+    _branch_labels: Iterator[int] = field(default_factory=lambda: count(1))
     used_call_labels: set[str] = field(default_factory=set)
     call_label_counts: dict[str, int] = field(default_factory=dict)
     dataflow_ends: dict[int, int] = field(default_factory=dict)
@@ -468,6 +469,10 @@ class _LoweringState:
         """Allocate an ID and a descriptive label that is not used for call links."""
         index = next(self._expression_labels)
         return self.allocate_step(), 'expression' if index == 1 else f'expression_{index}'
+
+    def allocate_branch_name(self) -> str:
+        """Return the next branch name of this body, numbered independently of other call sites."""
+        return f'branch_{next(self._branch_labels)}'
 
     def bind(self, name: str, reference: _Reference) -> None:
         """Assign a name in the current scope without changing any enclosing scope."""
@@ -1242,7 +1247,7 @@ def _lower_branch(state: _LoweringState, statement: ast.If, *, keyword: t.Litera
     _check_arms_agree(state, exposed=exposed)
     body, otherwise = (_lower_region_body(arm.state, outputs) for arm, outputs in zip(arms, exposed))
     step_id = state.allocate_step()
-    label = _claim_call_label(state, f'branch_{len(state.steps) + 1}')
+    label = _claim_call_label(state, state.allocate_branch_name())
     condition = _lower_value(state, test)
     _wire_captures(state, step_id=step_id, children=tuple(arm.state for arm in arms))
     branch = BranchControl(

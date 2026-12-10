@@ -667,7 +667,7 @@ AiiDA records the graph run, the task runs, and their data:
 
 * The graph run is a process node.
 * Each task run is a child process node, with a call link named after its call site in the graph.
-* A task in a branch arm or loop iteration is called by the graph run itself; its call-link label puts the arm or iteration in front of the call site, as in ``loop_2_iteration_1__add``.
+* A task in a branch arm or loop iteration is called by the graph run itself. Its call-link label identifies the selected arm (``branch_1__if__add`` or ``branch_1__else__add``) or iteration (``loop_2_iteration_1__add``). Branches number independently of other call sites. An ``elif`` is a nested ``if`` in the ``else`` arm, so its call-link label follows both arms, as in ``branch_1__else__branch_1__if__add``.
 * A nested graph call is a child graph process node with its own task runs.
 * Each annotated task input and output is a data node linked to the task node.
 

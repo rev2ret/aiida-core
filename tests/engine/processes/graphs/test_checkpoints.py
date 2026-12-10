@@ -138,7 +138,8 @@ def test_branch_arm_run_roundtrips(condition: bool, arm: str) -> None:
     """A checkpoint inside a branch arm records the taken arm, so the restored run continues in it."""
     template = branches.external_choice.build()
     state = GraphRun(template, given={'value': Int(2), 'condition': condition})
-    assert [start.call_link_label for start in state.step().starts] == ['branch_1__add']
+    label = 'branch_1__if__add' if condition else 'branch_1__else__add'
+    assert [start.call_link_label for start in state.step().starts] == [label]
     saved = state.to_dict()
     assert saved['bodies']['0']['arm'] == arm
     restored = GraphRun.from_dict(template, state.given, saved)

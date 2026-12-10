@@ -92,18 +92,18 @@ def _nested_modes(mode: str) -> list[t.Any]:
     """Return the scenarios with call sites in a branch arm or loop body, dispatched by `mode` inside `dataflow()`."""
     loop = {f'loop_1_iteration_{index}__{name}': mode for index in range(2) for name in ('add', 'add_2', 'is_positive')}
     nested_loop = {
-        f'branch_1__loop_2_iteration_{index}__{name}': mode for index in range(2) for name in ('add', 'is_positive')
+        f'branch_1__if__loop_2_iteration_{index}__{name}': mode for index in range(2) for name in ('add', 'is_positive')
     }
     return [
         pytest.param(
             'branch-inside-dataflow',
-            {'branch_1__add': mode, 'add': mode, 'add_2': 'in-process'},
+            {'branch_1__if__add': mode, 'add': mode, 'add_2': 'in-process'},
             id='branch-inside-dataflow',
         ),
         pytest.param('loop-inside-dataflow', {**loop, 'add': mode, 'add_2': 'in-process'}, id='loop-inside-dataflow'),
         pytest.param(
             'loop-in-branch-inside-dataflow',
-            {'branch_1__is_positive': mode, **nested_loop, 'add': mode, 'add_2': 'in-process'},
+            {'branch_1__if__is_positive': mode, **nested_loop, 'add': mode, 'add_2': 'in-process'},
             id='loop-in-branch-inside-dataflow',
         ),
         pytest.param(

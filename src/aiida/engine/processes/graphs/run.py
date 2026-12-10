@@ -531,14 +531,12 @@ class GraphRun:
             raise GraphRuntimeError(msg)
         return label
 
-    def _body_address(self, control: BranchControl | LoopControl) -> str:
-        """Return the address of the current body run of a control step.
-
-        A branch arm takes the branch name; a loop iteration appends its index.
-        """
+    def _body_address(self, control: BranchControl | LoopControl, template: GraphIR) -> str:
+        """Return the address of a loop iteration or the selected branch arm."""
         if isinstance(control, LoopControl):
             return self._qualify(f'{control.name}_iteration_{self.iterations[control.id] - 1}')
-        return self._qualify(control.name)
+        arm = 'if' if template is control.body else 'else'
+        return self._qualify(f'{control.name}{PORT_NAMESPACE_SEPARATOR}{arm}')
 
     def _body_run(self, control: BranchControl | LoopControl, template: GraphIR, inputs: dict[str, t.Any]) -> GraphRun:
         """Return a body run sharing this run's call records, entered with the given body inputs.
@@ -550,7 +548,7 @@ class GraphRun:
             graph=template,
             given=inputs,
             scope=(*self.scope, (control.id, index)),
-            address=self._body_address(control),
+            address=self._body_address(control, template),
             dispatched=self.dispatched,
             done=self.done,
         )

@@ -17,6 +17,10 @@ A branch arm in a `@graph` body holds any sequence of assignments, branches, loo
 
 ### Breaking changes
 
+#### Branch call links name the selected arm
+
+Branch control steps now number branches independently of preceding task calls: a first `if` previously named `branch_2` after one task is now `branch_1`. Branch task `CALL` labels previously used `branch_2__add` for either arm; they now identify the selected arm, e.g. `branch_1__if__add` or `branch_1__else__add`. An `elif` remains a nested `if` in the outer `else` region: its label is `branch_1__else__branch_1__if__add`. Update code that reads `CALL` labels; branch numbering also changes static branch identifiers.
+
 #### Function-backed tasks have a dedicated node type
 
 New function-backed `@task` runs are recorded as `aiida.orm.TaskNode` instead of `aiida.orm.CalcFunctionNode`.

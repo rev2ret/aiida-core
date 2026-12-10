@@ -142,7 +142,8 @@ def test_helper_selects_branch(value: int, result: int) -> None:
     """A boolean helper result selects a branch arm."""
     outputs, node = run_get_node(programs.branch_on_helper, value=value)
     assert outputs['result'].value == result
-    assert _call_labels(node) == ['branch_2__add']
+    arm = 'if' if value == 4 else 'else'
+    assert _call_labels(node) == [f'branch_1__{arm}__add']
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')
@@ -276,7 +277,7 @@ def test_helper_predicate_requires_bool() -> None:
     with pytest.raises(GraphTypeCheckError) as excinfo:
         programs.branch_on_number.build()
     assert str(excinfo.value) == (
-        'dependency `double.result` to branch `branch_2` predicate has incompatible types: `int` cannot feed `bool`.'
+        'dependency `double.result` to branch `branch_1` predicate has incompatible types: `int` cannot feed `bool`.'
     )
 
 

@@ -454,7 +454,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__recover_zero',
+            'branch_1__if__recover_zero',
             id='quotient-zero-denominator',
         ),
         pytest.param(
@@ -463,7 +463,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.5,
             0,
             'value',
-            'branch_2__read_quotient',
+            'branch_1__else__read_quotient',
             id='quotient-ok',
         ),
         pytest.param(
@@ -472,7 +472,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__branch_1__recover_zero',
+            'branch_1__else__branch_1__if__recover_zero',
             id='ratio-zero-denominator',
         ),
         pytest.param(
@@ -481,7 +481,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             1.0,
             411,
             'error',
-            'branch_2__branch_1__recover_negative',
+            'branch_1__else__branch_1__else__recover_negative',
             id='ratio-negative-numerator',
         ),
         pytest.param(
@@ -493,7 +493,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__union_fallback',
+            'branch_1__if__union_fallback',
             id='signed-zero-denominator',
         ),
         pytest.param(
@@ -502,7 +502,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             411,
             'error',
-            'branch_2__union_fallback',
+            'branch_1__if__union_fallback',
             id='signed-negative-numerator',
         ),
         pytest.param(
@@ -520,7 +520,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__branch_1__recover_zero',
+            'branch_1__else__branch_1__if__recover_zero',
             id='matched-zero-denominator',
         ),
         pytest.param(
@@ -529,7 +529,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             411,
             'error',
-            'branch_2__branch_1__union_fallback',
+            'branch_1__else__branch_1__else__union_fallback',
             id='matched-negative-numerator',
         ),
         pytest.param(
@@ -547,7 +547,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__branch_1__recover_zero',
+            'branch_1__else__branch_1__else__recover_zero',
             id='negated-zero-denominator',
         ),
         pytest.param(
@@ -556,7 +556,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             411,
             'error',
-            'branch_2__branch_1__union_fallback',
+            'branch_1__else__branch_1__if__union_fallback',
             id='negated-negative-numerator',
         ),
         pytest.param(
@@ -574,7 +574,7 @@ def test_legacy_task_ir_without_exit_codes() -> None:
             0.0,
             410,
             'error',
-            'branch_2__branch_1__recover_zero',
+            'branch_1__else__branch_1__else__recover_zero',
             id='distinct-zero-denominator',
         ),
         pytest.param(
@@ -686,9 +686,13 @@ def test_engine_exit_code_conflicts(declaration: t.Any, match: str) -> None:
 @pytest.mark.parametrize(
     ('inputs', 'expected', 'task_status', 'handler'),
     [
-        pytest.param({'numerator': 1.0, 'denominator': 2.0}, 0.5, 0, 'branch_2__read_quotient', id='selected-ok'),
+        pytest.param({'numerator': 1.0, 'denominator': 2.0}, 0.5, 0, 'branch_1__if__read_quotient', id='selected-ok'),
         pytest.param(
-            {'numerator': 1.0, 'denominator': 0.0}, 0.0, 410, 'branch_2__recover_zero', id='selected-zero-denominator'
+            {'numerator': 1.0, 'denominator': 0.0},
+            0.0,
+            410,
+            'branch_1__else__recover_zero',
+            id='selected-zero-denominator',
         ),
     ],
 )

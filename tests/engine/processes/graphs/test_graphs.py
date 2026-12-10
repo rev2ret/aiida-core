@@ -473,7 +473,9 @@ def test_branch_condition_rejects_non_bool() -> None:
 def test_missing_else_keeps_prior_binding(flag: bool, expected: int) -> None:
     """Only the implicit else needs the previous binding."""
     state = GraphRun(branches.overwrite_if.build(), given={'value': Int(2), 'flag': flag})
-    assert [start.call_link_label for start in state.step().starts] == (['add', 'branch_2__add'] if flag else ['add'])
+    assert [start.call_link_label for start in state.step().starts] == (
+        ['add', 'branch_1__if__add'] if flag else ['add']
+    )
 
     outputs, node = run_get_node(branches.overwrite_if, value=2, flag=flag)
     assert node.is_finished_ok
@@ -529,7 +531,9 @@ def test_alias_both_runs() -> None:
 def test_alias_call_runs(flag: bool, expected: int) -> None:
     """Only the alias arm waits for the upstream result; both arms expose the same output."""
     state = GraphRun(branches.alias_call.build(), given={'condition': Int(2), 'flag': flag})
-    assert [start.call_link_label for start in state.step().starts] == (['add', 'branch_2__add'] if flag else ['add'])
+    assert [start.call_link_label for start in state.step().starts] == (
+        ['add', 'branch_1__if__add'] if flag else ['add']
+    )
 
     outputs, node = run_get_node(branches.alias_call, condition=2, flag=flag)
     assert node.is_finished_ok
@@ -923,9 +927,40 @@ def test_branch_arm_tasks_are_called_by_graph(condition: bool, expected: int) ->
     """The taken arm's task is called by the graph under the branch address; no child graph runs."""
     _, node = run_get_node(branches.external_choice, value=2, condition=condition)
     assert node.is_finished_ok
+    arm = 'if' if condition else 'else'
     assert {label: (type(child).__name__, child.outputs.result.value) for label, child in _calls(node).items()} == {
-        'branch_1__add': ('TaskNode', expected)
+        f'branch_1__{arm}__add': ('TaskNode', expected)
     }
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(
+    ('first', 'second', 'label', 'expected'),
+    [
+        pytest.param(True, False, 'branch_1__if__add', 3, id='if'),
+        pytest.param(False, True, 'branch_1__else__branch_1__if__add', 4, id='elif'),
+        pytest.param(False, False, 'branch_1__else__branch_1__else__add', 5, id='else'),
+    ],
+)
+def test_elif_arm_call_labels(first: bool, second: bool, label: str, expected: int) -> None:
+    outputs, node = run_get_node(branches.elif_choice, value=2, first=first, second=second)
+    assert outputs['result'].value == expected
+    assert {name: child.outputs.result.value for name, child in _calls(node).items()} == {label: expected}
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(
+    ('outer', 'inner', 'label', 'expected'),
+    [
+        pytest.param(True, True, 'branch_1__if__branch_1__if__add', 3, id='nested-if'),
+        pytest.param(True, False, 'branch_1__if__branch_1__else__add', 4, id='nested-else'),
+        pytest.param(False, False, 'branch_1__else__add', 5, id='outer-else'),
+    ],
+)
+def test_nested_branch_arm_call_labels(outer: bool, inner: bool, label: str, expected: int) -> None:
+    outputs, node = run_get_node(branches.nested_choice, value=2, outer=outer, inner=inner)
+    assert outputs['result'].value == expected
+    assert {name: child.outputs.result.value for name, child in _calls(node).items()} == {label: expected}
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')
@@ -947,11 +982,11 @@ def test_nested_body_addresses_compose() -> None:
     outputs, node = run_get_node(loops.loop_in_branch_in_loop, value=2)
     assert node.is_finished_ok
     assert outputs['result'].value == -1
-    inner = 'loop_2_iteration_0__branch_2__loop_2'
+    inner = 'loop_2_iteration_0__branch_1__if__loop_2'
     assert {label: child.outputs.result.value for label, child in _calls(node).items()} == {
         'is_positive': True,
         'loop_2_iteration_0__is_positive': True,
-        'loop_2_iteration_0__branch_2__is_positive': True,
+        'loop_2_iteration_0__branch_1__if__is_positive': True,
         f'{inner}_iteration_0__decrement': 1,
         f'{inner}_iteration_0__is_positive': True,
         f'{inner}_iteration_1__decrement': 0,
