@@ -30,7 +30,7 @@ relative to `dataflow()`:
 Each parametrization pins one cell; trailing function tasks outside `dataflow()` pin the
 `@task` outside cell again. Call sites in branch arms and loop bodies inside `dataflow()`, at any
 nesting depth, are inside; call sites in the body of a called `@graph` are outside unless that body
-opens its own `dataflow()`. The graph's `ran task` report marks an in-process call site, and a
+opens its own `dataflow()`. The graph's `completed inline task` report marks an in-process call site, and a
 spy on `Runner.submit` records the path each dispatched step took. The stored graph declaration
 marks a helper call site, which leaves neither a report nor a node.
 
@@ -41,9 +41,11 @@ broadcast, or the local finish callback of a runner without a communicator.
 
 import asyncio
 import contextlib
+import logging
 import re
 import typing as t
 from collections.abc import Callable, Iterator
+from unittest.mock import Mock
 
 import pytest
 
@@ -57,9 +59,9 @@ from aiida.engine.processes.launcher import ProcessLauncher
 from aiida.engine.processes.persistence import CheckpointContext
 from aiida.engine.runners import Runner
 from aiida.manage.manager import Manager
-from aiida.orm import Code, GraphNode, Int, Log, ProcessNode
+from aiida.orm import Code, GraphNode, Int, Log, Node, ProcessNode
 from aiida.workflows.arithmetic.multiply_add import MultiplyAddWorkChain
-from tests.engine.processes.graphs.programs import branches, calcjobs, dataflow, helpers, workchains
+from tests.engine.processes.graphs.programs import branches, calcjobs, calls, dataflow, helpers, workchains
 
 # Graph program of each scenario, as launch inputs built from an `ArithmeticAddCalculation` code, and its result.
 _SCENARIOS: dict[str, tuple[Callable[[Code], dict[str, t.Any]], int]] = {
@@ -217,7 +219,10 @@ _POLL_INTERVAL = 3600.0
 # Seconds a scenario may take before the test gives up on its finish notifications.
 _DEADLINE = 60.0
 
-_REPORT = re.compile(r'(?P<verb>ran task|dispatched step) `(?P<call_site>[^`]+)` as (?P<pk>\d+)$')
+_REPORT = re.compile(
+    r'(?P<verb>completed inline task|scheduled step|broker-dispatched step) `(?P<call_site>[^`]+)` as (?P<pk>\d+)'
+    r"(?: on this runner's event loop| to a daemon worker)?$"
+)
 
 
 def _call_site_launches(node: ProcessNode) -> dict[str, tuple[str, int]]:
@@ -225,7 +230,7 @@ def _call_site_launches(node: ProcessNode) -> dict[str, tuple[str, int]]:
     launches = {}
     for log in Log.collection.get_logs_for(node):
         if match := _REPORT.search(log.message):
-            launch = 'in-process' if match['verb'] == 'ran task' else 'dispatched'
+            launch = 'in-process' if match['verb'] == 'completed inline task' else 'dispatched'
             launches[match['call_site']] = (launch, int(match['pk']))
     return launches
 
@@ -492,3 +497,65 @@ def test_submit_call_site_modes(submit_and_await, add_code: Code, scenario: str,
         for call_site, mode in modes.items()
         if mode != 'graph-step'
     }
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_local_and_inline_reports(caplog: pytest.LogCaptureFixture) -> None:
+    """Local launch acceptance differs from inline completion; helpers produce no reports."""
+    caplog.set_level(logging.DEBUG, logger='aiida.engine.processes.graphs.run')
+    outputs, node = run_get_node(helpers.parallel_helpers, value=3)
+    assert node.is_finished_ok
+    assert outputs['result'].value == 10
+    called: dict[str, Node] = {
+        link.link_label: link.node for link in node.base.links.get_outgoing(link_type=LinkType.CALL)
+    }
+    assert set(called) == {'add', 'add_2'}
+    assert [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == 'aiida.engine.processes.graphs.run'
+    ] == [
+        (logging.DEBUG, 'evaluated helper `double`'),
+    ]
+    reports: list[str] = [log.message.split(']: ', 1)[1] for log in Log.collection.get_logs_for(node)]
+    assert reports == [
+        f"scheduled step `add` as {called['add'].pk} on this runner's event loop",
+        f'completed inline task `add_2` as {called["add_2"].pk}',
+    ]
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_broker_dispatch_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Broker acceptance leaves the step pending, without claiming completion."""
+    with Runner() as runner:
+        process: GraphProcess = t.cast(
+            GraphProcess, GraphProcess(inputs=dataflow.parallel_tasks.get_launch_inputs(value=3), runner=runner)
+        )
+        child: GraphNode = GraphNode().store()
+        submit: Mock = Mock(return_value=child)
+        monkeypatch.setattr(process, 'submit', submit)
+        monkeypatch.setattr(Runner, 'is_daemon_runner', property(lambda self: True))
+        try:
+            start = process._run_state.step().starts[0]
+            process._submit(start=start)
+            submit.assert_called_once()
+            assert process._run_state.pending == {start.key: child.pk}
+            assert not process._run_state.done
+            reports: list[str] = [log.message.split(']: ', 1)[1] for log in Log.collection.get_logs_for(process.node)]
+            assert reports == [f'broker-dispatched step `{start.call_link_label}` as {child.pk} to a daemon worker']
+        finally:
+            process.close()
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_inline_failure_report() -> None:
+    """A raising inline task keeps its failure reports and never reports success."""
+    outputs, node = run_get_node(calls.failed, x=2)
+    assert outputs == {}
+    assert node.exit_status == 400
+    assert len(node.called) == 1
+    assert node.called[0].is_excepted
+    reports: list[str] = [log.message.split(']: ', 1)[1] for log in Log.collection.get_logs_for(node)]
+    assert reports == [
+        'task `fail_always` raised ValueError: deliberately failed',
+    ]

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import typing as t
 from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
@@ -50,6 +51,8 @@ from aiida.orm import Data, EnumData, Node, from_aiida_type, load_node, to_aiida
 from aiida.orm.nodes.data.bool import Bool
 
 __all__ = ('GraphRun', 'InstanceKey')
+
+LOGGER = logging.getLogger(__name__)
 
 _STATE_VERSION = '0.1'
 _MAX_LABEL_LENGTH = 255
@@ -622,6 +625,7 @@ class GraphRun:
             )
             raise GraphRuntimeError(msg)
         self._pass_result(step, result, f'helper `{step.name}`')
+        LOGGER.debug('evaluated helper `%s`', self._qualify(step.name))
 
     def _pass_result(self, step: ExprStep | HelperCall, result: object, label: str) -> None:
         """Hold the plain result of a step evaluated without a process, as its declared runtime type."""

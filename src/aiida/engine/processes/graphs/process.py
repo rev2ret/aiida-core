@@ -240,7 +240,10 @@ class GraphProcess(Process):
         node = self.submit(process_class, **{**inputs, 'metadata': metadata})
         assert node.pk is not None
         self._run_state.started(start.key, node.pk)
-        self.report(f'dispatched step `{start.call_link_label}` as {node.pk}')
+        if self.runner.is_daemon_runner:
+            self.report(f'broker-dispatched step `{start.call_link_label}` as {node.pk} to a daemon worker')
+        else:
+            self.report(f"scheduled step `{start.call_link_label}` as {node.pk} on this runner's event loop")
 
     def _execute_in_process(
         self,
@@ -271,7 +274,7 @@ class GraphProcess(Process):
             msg = f'task `{start.call_link_label}` raised {type(exception).__name__}: {exception}'
             self.report(msg)
         else:
-            self.report(f'ran task `{start.call_link_label}` as {process.node.pk}')
+            self.report(f'completed inline task `{start.call_link_label}` as {process.node.pk}')
         node = process.node
         assert node.pk is not None
         self._run_state.started(start.key, node.pk)
