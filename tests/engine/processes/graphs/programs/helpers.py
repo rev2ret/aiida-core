@@ -8,6 +8,9 @@
 ###########################################################################
 """Helper task declarations and the graphs that call them."""
 
+import typing as t
+
+from aiida import orm
 from aiida.engine import dataflow, graph, task
 from tests.engine.processes.graphs.programs.tasks import add, is_positive
 
@@ -109,3 +112,188 @@ def branch_on_number(value: int) -> int:
     else:
         result = add(x=value, y=10)
     return result
+
+
+@task(helper=True)
+def collection_value(value: int) -> list[int] | dict[str, list[int]] | int:
+    """Return each supported plain collection alternative."""
+    if value == 0:
+        return [2, 3]
+    if value == 1:
+        return {'values': [2, 3]}
+    return 5
+
+
+@task
+def total(value: list[int] | dict[str, list[int]] | int) -> int:
+    """Consume a plain collection union."""
+    if isinstance(value, list):
+        return sum(value)
+    if isinstance(value, dict):
+        return sum(value['values'])
+    return value
+
+
+@graph
+def collection_checkpoint(value: int) -> int:
+    """Keep a plain helper collection across the checkpoint after a function task."""
+    collection = collection_value(value=value)
+    first = add(x=1, y=1)
+    return add(x=total(value=collection), y=first)
+
+
+@task(helper=True)
+def hidden_node(value: int) -> t.Any:
+    """Hide a node at different depths of untyped collections."""
+    if value < 4:
+        node = orm.Int(1)
+        return (node, [node], {'nested': [node]}, (0, {'nested': node}))[value]
+    if value == 7:
+        cyclic: list[t.Any] = []
+        cyclic.append(cyclic)
+        cyclic.append(orm.Int(1))
+        return cyclic
+    # Numeric Data subclasses are unhashable, but ordinary Data can be a set member or mapping key.
+    hashable_node = orm.Data()
+    return ({hashable_node}, frozenset({hashable_node}), {hashable_node: 1})[value - 4]
+
+
+@task(helper=True)
+def hidden_node_list(value: int) -> list:  # pyright: ignore[reportMissingTypeArgument] - deliberately bare
+    return [{'nested': orm.Int(value)}]
+
+
+@task(helper=True)
+def hidden_node_dict(value: int) -> dict:  # pyright: ignore[reportMissingTypeArgument] - deliberately bare
+    return {'nested': [orm.Int(value)]}
+
+
+@task
+def ignore(value: t.Any) -> int:
+    return 0
+
+
+@graph
+def consumes_hidden_node(value: int) -> int:
+    return ignore(value=hidden_node(value=value))
+
+
+@graph
+def consumes_hidden_node_list(value: int) -> int:
+    return ignore(value=hidden_node_list(value=value))
+
+
+@graph
+def consumes_hidden_node_dict(value: int) -> int:
+    return ignore(value=hidden_node_dict(value=value))
+
+
+Number = t.TypeVar('Number', int, float)
+
+
+@task(helper=True)
+def identity(value: Number) -> Number:
+    return value
+
+
+@task(helper=True)
+def choose(first: Number, second: Number) -> Number:
+    return first
+
+
+@task
+def number(value: int | float) -> int | float:
+    return value
+
+
+@graph
+def narrowed_identity(value: int) -> int:
+    return add(x=identity(value=value), y=1)
+
+
+Plain = t.TypeVar('Plain')
+
+
+@task(helper=True)
+def unbounded_identity(value: Plain) -> Plain:
+    return value
+
+
+@graph
+def narrowed_unbounded_identity(value: int) -> int:
+    return add(x=unbounded_identity(value=value), y=1)
+
+
+@graph
+def node_typed_unbounded_identity(value: orm.Int) -> int:
+    return add(x=unbounded_identity(value=value), y=1)
+
+
+@graph
+def node_typed_constrained_identity(value: orm.Int) -> int:
+    return add(x=identity(value=value), y=1)
+
+
+@graph
+def task_result_constrained_identity(value: int) -> int:
+    return add(x=identity(value=add(x=value, y=0)), y=1)
+
+
+@task(helper=True)
+def plain_kind(value: Plain) -> str:
+    """Return the class name of the value the generic parameter receives."""
+    return type(value).__name__
+
+
+@task
+def echo(value: str) -> str:
+    return value
+
+
+@graph
+def native_kind(value: orm.Bool | orm.Int | orm.Float | orm.Str | orm.List | orm.Dict) -> str:
+    return echo(value=plain_kind(value=value))
+
+
+@graph
+def structure_identity(value: orm.StructureData) -> int:
+    return ignore(value=unbounded_identity(value=value))
+
+
+@graph
+def nested_node_identity(value: list[orm.Int]) -> int:
+    return ignore(value=unbounded_identity(value=value))
+
+
+@graph
+def untyped_identity(value: t.Any) -> int:
+    return ignore(value=unbounded_identity(value=value))
+
+
+@task(helper=True)
+def atom_count(structure: orm.StructureData) -> int:
+    """Count the sites of a structure node passed through its node annotation."""
+    return len(structure.sites)
+
+
+@graph
+def counts_atoms(structure: orm.StructureData) -> int:
+    return add(x=atom_count(structure=structure), y=0)
+
+
+@graph
+def unwrapped_checkpoint(value: orm.Int) -> int:
+    """Keep an unwrapped generic helper result across the checkpoint after a function task."""
+    plain = unbounded_identity(value=value)
+    first = add(x=1, y=1)
+    return add(x=plain, y=first)
+
+
+@graph
+def broad_identity(value: int | float) -> int | float:
+    return number(value=identity(value=value))
+
+
+@graph
+def mixed_identity(first: int, second: float) -> int | float:
+    return number(value=choose(first=first, second=second))

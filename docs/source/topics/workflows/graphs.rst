@@ -154,7 +154,11 @@ The graph calls a helper as a plain Python function within its own step, also in
 A helper creates no process, no node, and no call link, and the graph writes no checkpoint for it.
 The provenance graph therefore holds no record of the helper's computation: a task that receives a helper result records it as an input node without a creator.
 A helper result is a plain Python value.
-The return annotation must declare one value without ``Data`` types; named outputs, a ``Result``, and ``None`` are rejected.
+The return annotation must declare one value without ``Data`` types, also inside collections; named outputs, a ``Result``, and ``None`` are rejected.
+A helper that declares ``Any``, a bare ``list``, or a bare ``dict`` fails the graph when it returns a ``Data`` node.
+A helper parameter follows its annotation, so a parameter annotated with ``StructureData`` receives the node.
+A parameter annotated with a ``TypeVar`` receives a plain Python value: the graph converts a ``Bool``, ``Int``, ``Float``, ``Str``, ``List``, or ``Dict`` node to its value before the call, and solves the ``TypeVar`` against the plain type.
+Building the graph fails when another node type, such as ``StructureData``, is bound to a ``TypeVar`` parameter; annotate the parameter with the node type, or drop ``helper=True``.
 A graph cannot return a helper result directly; pass it to a task to store it.
 The graph holds helper results until its next checkpoint, so a graph that resumes from an earlier checkpoint calls its helpers again.
 Write helpers as pure, deterministic functions that return the same result for the same inputs and have no side effects.

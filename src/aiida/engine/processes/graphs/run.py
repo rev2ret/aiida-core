@@ -46,7 +46,7 @@ from aiida.engine.processes.graphs.port_declarations import (
 )
 from aiida.engine.processes.graphs.tasks import TaskProcess
 from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR, _runtime_value
-from aiida.orm import EnumData, Node, from_aiida_type, load_node, to_aiida_type
+from aiida.orm import Data, EnumData, Node, from_aiida_type, load_node, to_aiida_type
 from aiida.orm.nodes.data.bool import Bool
 
 __all__ = ('GraphRun', 'InstanceKey')
@@ -72,6 +72,26 @@ def _holds(condition: t.Any) -> bool:
         return bool(condition.value)
     msg = f'graph condition must be a `bool` or `Bool`, not `{type(condition)}`.'
     raise GraphRuntimeError(msg)
+
+
+def _helper_node_type(value: object, seen: set[int]) -> type[Data] | None:
+    """Find nested Data without repeatedly visiting shared or cyclic containers."""
+    if isinstance(value, Data):
+        return type(value)
+    if id(value) in seen:
+        return None
+    members: Iterable[object]
+    if isinstance(value, Mapping):
+        members = (item for pair in value.items() for item in pair)
+    elif isinstance(value, Collection) and not isinstance(value, (str, bytes, bytearray)):
+        members = value
+    else:
+        return None
+    seen.add(id(value))
+    for member in members:
+        if kind := _helper_node_type(member, seen):
+            return kind
+    return None
 
 
 def _missing_declared_outputs(declared: PortNamespaceDeclaration, node: Node) -> list[str]:
@@ -594,7 +614,14 @@ class GraphRun:
         """
         process_class = step.spec.process_class
         assert issubclass(process_class, TaskProcess)
-        self._pass_result(step, process_class.call_function(inputs), f'helper `{step.name}`')
+        result: object = process_class.call_function(inputs)
+        if kind := _helper_node_type(result, set()):
+            msg: str = (
+                f'helper `{step.name}` returned a `Data` node (`{kind.__name__}`), possibly nested in a collection; '
+                'return only plain Python values, or drop `helper=True` to store the result as a task output.'
+            )
+            raise GraphRuntimeError(msg)
+        self._pass_result(step, result, f'helper `{step.name}`')
 
     def _pass_result(self, step: ExprStep | HelperCall, result: object, label: str) -> None:
         """Hold the plain result of a step evaluated without a process, as its declared runtime type."""

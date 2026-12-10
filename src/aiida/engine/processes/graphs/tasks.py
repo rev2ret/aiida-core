@@ -44,12 +44,12 @@ from aiida.engine.processes.port_model import (
     _namespace_value,
     _unwrap_annotated,
 )
-from aiida.engine.processes.ports import PortNamespace, _infer_node_types
+from aiida.engine.processes.ports import _NATIVE_TYPES, PortNamespace, _infer_node_types
 from aiida.engine.processes.process import Process
 from aiida.engine.processes.process_spec import ProcessSpec
 from aiida.engine.processes.workchains.workchain import WorkChain
 from aiida.engine.utils import is_process_function
-from aiida.orm import CalcJobNode, Data, EnumData, TaskNode, WorkChainNode, to_aiida_type
+from aiida.orm import CalcJobNode, Data, EnumData, TaskNode, WorkChainNode, from_aiida_type, to_aiida_type
 
 __all__ = (
     'CalcJobTaskHandle',
@@ -225,11 +225,13 @@ class TaskProcess(FunctionProcessBase):
         """Call the wrapped function with the given inputs, without creating a process or a node.
 
         The input ports fill defaults, validate the inputs, and convert stored nodes to the runtime
-        values that the function declares, as at the launch of a task process.
+        values that the function declares, as at the launch of a task process. A parameter annotated
+        with a `TypeVar` receives the plain Python value of a stored node.
 
         :param inputs: the inputs of the function, keyed by parameter name.
         :return: the value that the function returns.
-        :raises GraphValidationError: if the inputs violate the input ports of the function.
+        :raises GraphValidationError: if the inputs violate the input ports of the function, or a
+            `TypeVar` parameter receives a node without a plain Python value.
         """
         ports = cls.spec().inputs
         runtime = ports.prepare(ports.pre_process(dict(inputs))).runtime
@@ -237,8 +239,28 @@ class TaskProcess(FunctionProcessBase):
         if (error := ports.validate(runtime)) is not None:
             msg = f'`{cls._func.__name__}` received invalid inputs: {error}'
             raise GraphValidationError(msg)
-        args, kwargs = cls._arguments_from(runtime)
+        typevar_inputs, _ = _typevar_positions(cls._func)
+        generic = {name for names in typevar_inputs.values() for name in names}
+        arguments: dict[str, object] = {
+            name: cls._plain_value(name, value) if name in generic else value for name, value in runtime.items()
+        }
+        args, kwargs = cls._arguments_from(arguments)
         return cls._func(*args, **kwargs)
+
+    @classmethod
+    def _plain_value(cls, name: str, value: object) -> object:
+        """Convert a node bound to a `TypeVar` parameter to its plain Python value."""
+        if not isinstance(value, Data):
+            return value
+        if not isinstance(value, tuple(_NATIVE_TYPES)):
+            kind = type(value).__name__
+            msg = (
+                f'helper `{cls._func.__name__}` received `{kind}` for the generic parameter `{name}`, but a '
+                f'generic helper parameter receives a plain Python value and `{kind}` has no plain counterpart; '
+                f'annotate `{name}` with `{kind}`, or drop `helper=True` to run `{cls._func.__name__}` as a task.'
+            )
+            raise GraphValidationError(msg)
+        return from_aiida_type(value)
 
     @override
     def _prepare_result(self, result: t.Any) -> t.Any:
@@ -635,6 +657,27 @@ def _snapshot_task_default(default: object) -> object:
     return json_serialize_port_default(default) if callable(default) else default
 
 
+def _helper_node_types(annotation: object) -> tuple[type[Data], ...]:
+    """Inspect return annotations before port unions discard collection member information."""
+    annotation = _unwrap_annotated(_expanded_annotation(annotation))
+    if isinstance(annotation, type) and issubclass(annotation, Data):
+        return (annotation,)
+    return tuple(dict.fromkeys(kind for child in t.get_args(annotation) for kind in _helper_node_types(child)))
+
+
+def _check_helper_return(function: Callable[..., t.Any], annotation: object) -> None:
+    """Reject Data in a helper return before unions erase collection member types."""
+    if not (stored := _helper_node_types(annotation)):
+        return
+    names: str = ', '.join(f'`{kind.__name__}`' for kind in stored)
+    msg: str = (
+        f'helper `{function.__name__}` returns the stored node type {names}, but a helper result is a plain '
+        'Python value without a node; return the native value, or drop `helper=True` to store the result '
+        'as a task output.'
+    )
+    raise GraphTypeCheckError(msg)
+
+
 def _build_task(
     function: type[CalcJob] | type[WorkChain] | Callable[P, R],
     *,
@@ -656,9 +699,11 @@ def _build_task(
             function, inputs=inputs, outputs=outputs, exit_codes=exit_codes, error_enums=error_enums
         )
     assert not inspect.isclass(function)
+    returned = t.get_type_hints(function, include_extras=True).get('return')
+    if helper:
+        _check_helper_return(function, returned)
     decorated = process_function(node_class=TaskNode, base_class=TaskProcess)(function)
     typevar_inputs, typevar_output = _typevar_positions(function)
-    returned = t.get_type_hints(function, include_extras=True).get('return')
     _, exit_codes = _result_contract(returned)
     return FunctionTaskHandle(
         decorated,

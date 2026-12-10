@@ -49,7 +49,7 @@ from aiida.engine.processes.graphs.port_declarations import (
     value_type_at,
     value_type_of,
 )
-from aiida.engine.processes.ports import InputPort, OutputPort, PortNamespace, _infer_node_types
+from aiida.engine.processes.ports import _NATIVE_TYPES, InputPort, OutputPort, PortNamespace, _infer_node_types
 from aiida.engine.processes.process import Process
 from aiida.orm import Code
 from aiida.orm.nodes.data.data import Data
@@ -1053,6 +1053,15 @@ def helper_result_type(spec: TaskIR) -> LeafType:
             'as a task output.'
         )
         raise GraphTypeCheckError(msg)
+    narrowed: PortDeclaration | None = declaration_at(spec.declared_outputs, Process.SINGLE_OUTPUT_LINKNAME)
+    if isinstance(narrowed, LeafPortDeclaration) and narrowed.types is not None:
+        # An open TypeVar has no declared runtime types; only infer types with an unambiguous stored counterpart.
+        native_types: tuple[type, ...] = result.types or tuple(_NATIVE_TYPES.values())
+        matching: tuple[type, ...] = tuple(
+            kind for kind in native_types if any(node in narrowed.types for node in _infer_node_types(kind))
+        )
+        if matching:
+            result = replace(result, types=matching)
     return value_type_of(result)
 
 
