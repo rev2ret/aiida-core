@@ -33,8 +33,7 @@ def fences(value: int) -> int:
     initial = add(x=value, y=0)
     with dataflow():
         first = chain(x=value, y=1)
-        with dataflow():
-            second = chain(x=value, y=2)
+        second = chain(x=value, y=2)
         dependent = add(x=first, y=initial)
     return add(x=dependent, y=second)
 
@@ -108,6 +107,45 @@ def invalid_return(value: int) -> int:
     with dataflow():
         return add(x=value, y=1)
     return value
+
+
+@graph
+def nested_block(value: int) -> int:
+    with dataflow():
+        first = add(x=value, y=1)
+        with dataflow():
+            second = add(x=value, y=2)
+    return add(x=first, y=second)
+
+
+@graph
+def nested_block_in_loop(value: int, running: bool) -> int:
+    with dataflow():
+        while running:
+            with dataflow():
+                value = add(x=value, y=-1)
+                running = is_positive(value=value)
+    return value
+
+
+@graph
+def nested_block_in_loop_arm(value: int, flag: bool) -> int:
+    with dataflow():
+        if flag:
+            while is_positive(value=value):
+                with dataflow():
+                    value = add(x=value, y=-1)
+        else:
+            value = add(x=value, y=1)
+    return value
+
+
+@graph
+def graph_in_block(value: int) -> int:
+    with dataflow():
+        first = parallel_tasks(value=value)
+        second = add(x=value, y=1)
+    return add(x=first, y=second)
 
 
 @graph

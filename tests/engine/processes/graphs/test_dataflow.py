@@ -9,6 +9,7 @@
 """Source-order stages and explicit dataflow scheduling."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +26,7 @@ from aiida.engine.processes.graphs.ir import (
     OrderDependency,
     TaskCall,
 )
+from aiida.engine.processes.graphs.lowering import GraphHandle
 from aiida.engine.processes.graphs.process import GraphProcess
 from aiida.engine.processes.graphs.run import GraphRun
 from aiida.engine.processes.graphs.tasks import TaskProcess
@@ -109,6 +111,17 @@ def _task_calls(body: GraphIR, prefix: str = '') -> dict[str, bool]:
             {'chain.add': False, 'chain.add_2': False, 'chain_2.add': False, 'chain_2.add_2': False, 'add': False},
             id='called-graph',
         ),
+        pytest.param(
+            programs.graph_in_block,
+            {
+                'parallel_tasks.add': True,
+                'parallel_tasks.add_2': True,
+                'parallel_tasks.add_3': False,
+                'add': True,
+                'add_2': False,
+            },
+            id='called-graph-with-block',
+        ),
     ],
 )
 def test_dataflow_reaches_nested_bodies(declaration, expected) -> None:
@@ -154,6 +167,27 @@ def test_dataflow_execution(declaration, inputs, expected) -> None:
 def test_invalid_dataflow_blocks(declaration) -> None:
     with pytest.raises(GraphLanguageError, match='dataflow'):
         declaration.build()
+
+
+@pytest.mark.parametrize(
+    ('declaration', 'line', 'column', 'opened'),
+    [
+        pytest.param(programs.nested_block, 116, 9, 114, id='block'),
+        pytest.param(programs.nested_block_in_loop, 125, 13, 123, id='loop-in-block'),
+        pytest.param(programs.nested_block_in_loop_arm, 136, 17, 133, id='loop-in-branch-in-block'),
+    ],
+)
+def test_nested_dataflow_block_rejected(declaration: GraphHandle, line: int, column: int, opened: int) -> None:
+    """Lowering rejects a block opened inside another block and reports the line of the enclosing block."""
+    text = Path(programs.__file__).read_text(encoding='utf-8').splitlines()[line - 1]
+    with pytest.raises(GraphLanguageError) as caught:
+        declaration.build()
+    assert str(caught.value) == (
+        f'{programs.__file__}:{line}:{column}: {declaration.identifier}: '
+        + f'already inside `dataflow()` (opened at line {opened}); a nested block has no effect, '
+        + 'because the enclosing block covers its call sites; remove the inner `with dataflow():`'
+        + f'\n    {text}\n    {" " * (column - 1)}^'
+    )
 
 
 def test_dataflow_cannot_execute_directly() -> None:

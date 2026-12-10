@@ -438,7 +438,7 @@ class _LoweringState:
     used_call_labels: set[str] = field(default_factory=set)
     call_label_counts: dict[str, int] = field(default_factory=dict)
     dataflow_ends: dict[int, int] = field(default_factory=dict)
-    dataflow_depth: int = 0
+    dataflow_block: ast.With | None = None
     order: _EvaluationOrder | None = None
     locals: Mapping[str, _Operand] = field(default_factory=dict)
     deferred: ast.expr | None = None
@@ -447,7 +447,7 @@ class _LoweringState:
     def child(self) -> _LoweringState:
         """Start a nested region in the same compilation.
 
-        The region inherits the enclosing `dataflow()` blocks: `dataflow()` is lexical within one
+        The region inherits the enclosing `dataflow()` block: `dataflow()` is lexical within one
         graph body, and the same `GraphProcess` schedules its regions.
         """
         return _LoweringState(
@@ -455,7 +455,7 @@ class _LoweringState:
             stack=self.stack,
             lowered_graphs=self.lowered_graphs,
             enclosing=self,
-            dataflow_depth=self.dataflow_depth,
+            dataflow_block=self.dataflow_block,
         )
 
     def allocate_step(self) -> StepId:
@@ -793,12 +793,45 @@ def dataflow() -> AbstractContextManager[None]:
     The block is lexical within one graph body: branch arms and loop bodies
     inside it, at any nesting depth, belong to the block. Loop iterations stay
     sequential through their carried state. The body of a called `@graph`
-    declares its own `dataflow()` blocks.
+    declares its own `dataflow()` blocks. Lowering rejects a block opened
+    inside another block of the same graph body.
 
     :raises GraphLanguageError: if called outside a compiled graph body.
     """
     msg = '`dataflow` is a graph declaration; use `with dataflow():` inside a `@graph` body.'
     raise GraphLanguageError(msg)
+
+
+def _check_dataflow_block(state: _LoweringState, statement: ast.With) -> None:
+    """Reject a `with` statement that is not a `dataflow()` block the graph body can open here."""
+    item = statement.items[0]
+    call = item.context_expr
+    target = None
+    if isinstance(call, ast.Call):
+        if isinstance(call.func, ast.Name) and not state.has_name(call.func.id):
+            target = state.definition.function.__globals__.get(call.func.id)
+        elif isinstance(call.func, ast.Attribute) and (dotted := _split_dotted(call.func)) is not None:
+            base, parts = dotted
+            target = _resolve_dotted(state, call.func, base=base, parts=parts, label='.'.join([base, *parts]))
+    if (
+        len(statement.items) != 1
+        or item.optional_vars is not None
+        or not isinstance(call, ast.Call)
+        or call.args
+        or call.keywords
+        or target is not dataflow
+    ):
+        msg = 'only `with dataflow():` is supported here; for other context managers, move it into a task'
+        _reject(state, node=statement, reason=msg)
+    if any(isinstance(node, ast.Return) for node in ast.walk(statement)):
+        _reject(state, node=statement, reason='a `dataflow` block cannot return; move the return outside it')
+    if state.dataflow_block is not None:
+        line = state.definition.first_line + state.dataflow_block.lineno - 1
+        msg = (
+            f'already inside `dataflow()` (opened at line {line}); a nested block has no effect, '
+            + 'because the enclosing block covers its call sites; remove the inner `with dataflow():`'
+        )
+        _reject(state, node=statement, reason=msg)
 
 
 def _scoped_statements(state: _LoweringState, statements: list[ast.stmt]) -> Iterator[ast.stmt]:
@@ -807,40 +840,20 @@ def _scoped_statements(state: _LoweringState, statements: list[ast.stmt]) -> Ite
         if not isinstance(statement, ast.With):
             yield statement
             continue
-        item = statement.items[0]
-        call = item.context_expr
-        target = None
-        if isinstance(call, ast.Call):
-            if isinstance(call.func, ast.Name) and not state.has_name(call.func.id):
-                target = state.definition.function.__globals__.get(call.func.id)
-            elif isinstance(call.func, ast.Attribute) and (dotted := _split_dotted(call.func)) is not None:
-                base, parts = dotted
-                target = _resolve_dotted(state, call.func, base=base, parts=parts, label='.'.join([base, *parts]))
-        if (
-            len(statement.items) != 1
-            or item.optional_vars is not None
-            or not isinstance(call, ast.Call)
-            or call.args
-            or call.keywords
-            or target is not dataflow
-        ):
-            msg = 'only `with dataflow():` is supported here; for other context managers, move it into a task'
-            _reject(state, node=statement, reason=msg)
-        if any(isinstance(node, ast.Return) for node in ast.walk(statement)):
-            _reject(state, node=statement, reason='a `dataflow` block cannot return; move the return outside it')
+        _check_dataflow_block(state, statement=statement)
         start = len(state.steps)
-        state.dataflow_depth += 1
+        state.dataflow_block = statement
         try:
             yield from _scoped_statements(state, statement.body)
         finally:
-            state.dataflow_depth -= 1
+            state.dataflow_block = None
         if len(state.steps) > start:
             state.dataflow_ends[start] = len(state.steps)
 
 
 def _ordered_dependencies(state: _LoweringState) -> tuple[Dependency | OrderDependency, ...]:
     """Order adjacent stages, retaining only existing dependencies inside dataflow blocks."""
-    if state.dataflow_depth > 0:
+    if state.dataflow_block is not None:
         # A region nested in a `dataflow()` block forms one stage, like the block itself.
         return tuple(state.dependencies)
     stages: list[list[StepId]] = []
@@ -1806,7 +1819,7 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
             inputs=given,
             spec=_solved_spec(target, values),
             catch=caller.catch,
-            parallel=state.dataflow_depth > 0,
+            parallel=state.dataflow_block is not None,
         )
         state.steps.append(call)
         return _Reference(step_id, port=call.result_port, contract=call.result_declaration)
