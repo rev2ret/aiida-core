@@ -18,7 +18,14 @@ Function-backed `@task` runs record `CREATE` links for unstored output nodes and
 
 #### Function tasks run in their owning graph process
 
-Function-backed graph tasks execute synchronously on their owning `GraphProcess` runner with task checkpoint persistence disabled. Their task nodes and provenance links remain unchanged. The graph yields through the engine state machine and checkpoints after each in-process scheduling batch. Nested graphs, selected branch arms, and loop iterations remain independently scheduled `GraphProcess`es, with their own checkpoints; `CalcJob` and `WorkChain` tasks are also submitted normally.
+Function-backed graph tasks execute synchronously on their owning `GraphProcess` runner with task checkpoint persistence disabled. Their task nodes and provenance links remain unchanged. The graph yields through the engine state machine and checkpoints after each in-process scheduling batch. Nested graphs remain independently scheduled `GraphProcess`es, with their own checkpoints; `CalcJob` and `WorkChain` tasks are also submitted normally.
+
+#### Branch arms and loop iterations run in the graph that contains them
+
+A selected branch arm and each loop iteration run as steps of the containing `GraphProcess` and no longer launch a separate `GraphProcess` with its own `GraphNode`.
+Their call sites follow the usual rules: function tasks run in-process, while `CalcJob` and `WorkChain` tasks and nested graphs are submitted.
+The containing graph calls the body tasks directly, under call-link labels that prefix the task name with the body address, e.g. `loop_2_iteration_1__add` or `loop_2_iteration_1__branch_1__add`.
+The graph checkpoint keeps the progress of running bodies and only the carried state and iteration count of finished loops; its layout changes while the version stays `0.1`.
 
 `verdi quicksetup` and its Python entry point `aiida.cmdline.commands.cmd_setup.quicksetup` have been removed.
 Use `verdi presto --use-postgres` for automated PostgreSQL setup, `verdi profile setup core.psql_dos` for manual configuration, or `aiida.manage.configuration.create_profile()` to create a profile from Python.
